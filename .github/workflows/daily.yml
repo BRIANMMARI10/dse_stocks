@@ -1,0 +1,41 @@
+name: daily-update
+on:
+  schedule:
+    - cron: "30 13 * * 1-5"   # 13:30 UTC = 16:30 EAT, after DSE close
+  workflow_dispatch: {}
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+jobs:
+  update-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pypdf pymupdf
+      - run: |
+          python3 -m soko_pulse import-live
+          python3 -m soko_pulse sync-all
+          python3 -m soko_pulse etf-sync
+          python3 -m soko_pulse verify
+          SKIP_BROWSER=1 python3 -m soko_pulse dashboard
+      - name: commit accumulated data
+        run: |
+          git config user.name "sokopulse-bot"
+          git config user.email "actions@github.com"
+          git add data/dse.db
+          git diff --cached --quiet || git commit -m "daily data $(date -u +%F)"
+          git push
+      - name: prepare site
+        run: mkdir -p site && cp dashboard.html site/index.html
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4

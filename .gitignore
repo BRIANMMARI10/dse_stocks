@@ -1,0 +1,6 @@
+.api_key
+reports/
+daily.log
+dashboard.html
+__pycache__/
+*.pyc
