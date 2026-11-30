@@ -4,3 +4,5 @@ daily.log
 dashboard.html
 __pycache__/
 *.pyc
+formal/.lake/
+formal/lean-toolchain

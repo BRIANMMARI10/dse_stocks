@@ -12,7 +12,7 @@ import sys
 
 from mcp.server.fastmcp import FastMCP
 
-from . import ae_sync, company_sync, crdb_scrape, db, itrust_fetch, nmb_scrape
+from . import ae_sync, calc, company_sync, crdb_scrape, db, itrust_fetch, nmb_scrape
 from . import funds_fetch, ratios, verify
 
 mcp = FastMCP("sokopulse")
@@ -182,6 +182,51 @@ def refresh_data() -> str:
     lines.append(f"verification: {len(results)} checks, {fails} failed")
     lines += [f"[{lvl}] {msg}" for lvl, msg in results if lvl != "PASS"]
     return "\n".join(lines)
+
+
+@mcp.tool()
+def investment_math(capital_tzs: float, target_gain_tzs: float,
+                    annual_rate_pct: float, horizon_months: int) -> str:
+    """Exact math: how much capital is needed to earn target_gain_tzs at
+    annual_rate_pct over horizon_months (and what full capital would earn).
+    ALWAYS use this for return/position-size arithmetic instead of mental math."""
+    r = calc.required_capital(capital_tzs, target_gain_tzs, annual_rate_pct, horizon_months)
+    return json.dumps(r, indent=1)
+
+
+@mcp.tool()
+def plan_portfolio(capital_tzs: float, allocation: str) -> str:
+    """Turn an allocation like 'CRDB:40,NMB:25,TBL:20,CASH:15' into exact TZS
+    amounts, whole-share counts at latest closes, and estimated fees."""
+    r = calc.plan_portfolio(capital_tzs, allocation)
+    return json.dumps(r, indent=1)
+
+
+@mcp.tool()
+def dividend_plan(capital_tzs: float, ticker: str) -> str:
+    """If you buy capital_tzs of ticker today: shares, expected annual dividend
+    TZS from the last declared DPS, yield on cost, and historic payout months."""
+    r = calc.dividend_plan(capital_tzs, ticker)
+    return json.dumps(r, indent=1)
+
+
+@mcp.tool()
+def scenario_compare(capital_tzs: float, horizon_months: int,
+                     mmf_rate_pct: float, bond_rate_pct: float,
+                     equity_return_pct: float) -> str:
+    """Compare expected outcomes across money-market, fixed income and equity
+    at rates you supply. Rates must come from the user or current market data,
+    never invented."""
+    r = calc.compare_scenarios(capital_tzs, horizon_months, mmf_rate_pct,
+                               bond_rate_pct, equity_return_pct)
+    return json.dumps(r, indent=1)
+
+
+@mcp.tool()
+def share_math(ticker: str, shares: int) -> str:
+    """Exact cost, fees and break-even sell price for buying N shares."""
+    r = calc.share_math(ticker, shares)
+    return json.dumps(r, indent=1)
 
 
 @mcp.prompt()

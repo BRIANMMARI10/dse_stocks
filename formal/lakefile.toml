@@ -1,0 +1,10 @@
+name = "soko-verify"
+version = "0.1.0"
+[leanOptions]
+maxHeartbeats = 400000
+[[lean_lib]]
+name = "Financial"
+[[require]]
+name = "mathlib"
+git = "https://github.com/leanprover-community/mathlib4"
+tag = "v4.36.0"

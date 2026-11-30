@@ -63,3 +63,16 @@ Claude Desktop / Claude Code (local):
 Phone (remote MCP): run `python3 -m soko_pulse.mcp_server --http --port 8807`,
 expose via `cloudflared tunnel --url http://localhost:8807`, add the URL in
 Claude mobile → Settings → Connectors. Then just text: "what should I invest in?"
+
+## Formal verification (Lean 4)
+`formal/Financial.lean` contains machine-checked proofs of the calculator's
+math: allocation splits sum to capital, fees scale linearly, break-even
+= price × (1+fee), and required_capital is the true inverse of discrete
+monthly compounding. Build:
+
+```bash
+cd formal && lake build Financial
+```
+
+If it compiles, the formulas in `soko_pulse/calc.py` match the proven spec —
+the numeric `#eval` cross-check vectors must equal Python's outputs.

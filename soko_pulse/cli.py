@@ -2,7 +2,8 @@ import argparse
 import datetime
 import sys
 
-from . import ae_sync, company_sync, crdb_scrape, dashboard, db, dse_fetch, funds_fetch, itrust_fetch, nmb_scrape, ratios, verify
+from . import ae_sync, calc, company_sync, crdb_scrape, dashboard, db, dse_fetch, funds_fetch, itrust_fetch, nmb_scrape, ratios, verify
+import json
 
 AE_TICKERS = ["TCC", "SWIS", "DCB", "MKCB", "MCB", "MBP", "AFRIPRISE", "PAL",
               "KCB", "EABL", "NMG", "JHL", "KA", "NICO", "TCCL"]
@@ -178,6 +179,21 @@ def cmd_fund_show(args):
     print(funds_fetch.show(conn, args.ticker.upper()))
 
 
+def cmd_calc(args):
+    if args.op == "required-capital":
+        out = calc.required_capital(args.capital, args.gain, args.rate, args.months)
+    elif args.op == "plan":
+        out = calc.plan_portfolio(args.capital, args.allocation)
+    elif args.op == "dividend-plan":
+        out = calc.dividend_plan(args.capital, args.ticker)
+    elif args.op == "scenarios":
+        out = calc.compare_scenarios(args.capital, args.months, args.mmf,
+                                     args.bond, args.equity)
+    elif args.op == "share-math":
+        out = calc.share_math(args.ticker, args.shares)
+    print(json.dumps(out, indent=1))
+
+
 def cmd_div(args):
     conn = db.connect()
     db.upsert_dividend(
@@ -319,6 +335,21 @@ def main(argv=None):
 
     sub.add_parser("sync-all", help="refresh fundamentals from all published filings").set_defaults(
         func=cmd_sync_all)
+
+    p = sub.add_parser("calc", help="deterministic financial math")
+    p.add_argument("op", choices=["required-capital", "plan", "dividend-plan",
+                                  "scenarios", "share-math"])
+    p.add_argument("--capital", type=float, required=True)
+    p.add_argument("--gain", type=float, help="target gain TZS")
+    p.add_argument("--rate", type=float, help="annual rate %%")
+    p.add_argument("--mmf", type=float)
+    p.add_argument("--bond", type=float)
+    p.add_argument("--equity", type=float)
+    p.add_argument("--months", type=int)
+    p.add_argument("--ticker")
+    p.add_argument("--shares", type=int)
+    p.add_argument("--allocation", help="e.g. CRDB:40,NMB:25,TBL:20,CASH:15")
+    p.set_defaults(func=cmd_calc)
 
     sub.add_parser("verify", help="run the accuracy/verification checks").set_defaults(
         func=lambda args: sys.exit(verify.main()))

@@ -206,8 +206,6 @@ h1{{margin:0;font-size:34px}} h2{{font-size:20px;margin:26px 0 8px}}
 <div id="cat-funds" style="display:none">
 {etfs_html}
 </div>
-<p class="foot">Generated {today} · prices via iTrust Finance DSE feed · fundamentals scraped from
-CRDB Bank published statements · P/E, P/B, margin, ROE are trailing-twelve-month figures.</p>
 <script>
 function sel(t){{document.querySelectorAll('.stock').forEach(s=>s.style.display='none');
 document.getElementById('s-'+t).style.display='block';
