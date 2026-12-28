@@ -14,9 +14,17 @@ def verify_prices(conn, r):
     except Exception as e:
         _check(r, "WARN", f"prices: could not reach iTrust feed ({e})")
         return
+    if not live:
+        _check(r, "WARN", "prices: iTrust feed returned no tickers")
+        return
     stored = {row["ticker"]: row for row in conn.execute("SELECT * FROM latest_prices")}
-    trade_date = max(x["date"] for x in live.values())
+    trade_dates = {x["date"] for x in live.values()}
+    if len(trade_dates) != 1:
+        _check(r, "WARN", f"prices: live feed has inconsistent dates {sorted(trade_dates)}")
+        return
+    trade_date = next(iter(trade_dates))
     mismatch = 0
+    matched = 0
     for ticker, x in live.items():
         s = stored.get(ticker)
         if not s:
@@ -28,8 +36,17 @@ def verify_prices(conn, r):
         if s["close"] != x["close"]:
             _check(r, "FAIL", f"prices: {ticker} stored close {s['close']} != live {x['close']}")
             mismatch += 1
-    if not mismatch:
+        else:
+            matched += 1
+    if mismatch == 0 and matched == len(live):
         _check(r, "PASS", f"prices: all {len(live)} tickers match iTrust feed for {trade_date}")
+    else:
+        _check(
+            r,
+            "WARN",
+            f"prices: {matched}/{len(live)} tickers matched, "
+            f"{mismatch} close mismatches for {trade_date}",
+        )
 
 
 def verify_fundamentals(conn, r):
@@ -51,33 +68,37 @@ def verify_fundamentals(conn, r):
             if age_days > 550:
                 stale.append(f"{t} ({pe})")
         except (TypeError, ValueError):
-            pass
-        if eps and shares and ni:
+            _check(r, "WARN", f"{t}: invalid fundamentals period_end {f['period_end']!r}")
+        if eps is not None and shares is not None and ni is not None:
             checks += 1
             implied = eps * shares
             if abs(implied - ni) / max(abs(ni), 1) > 0.10:
-                _check(r, "WARN", f"{t}: EPS×shares ({implied:,.0f}) vs NI ({ni:,.0f}) off by >10% "
-                                  f"(rounding or convention)")
-        if rev and ni and abs(ni) <= abs(rev):
+                _check(r, "WARN", f"{t}: EPS×shares ({implied:,.0f}) vs NI ({ni:,.0f}) "
+                                  f"off by >10% (rounding or convention)")
+        if rev is not None and ni is not None:
             checks += 1
-            margin = ni / rev * 100
-            if margin > 90 or margin < -300:
+            margin = ni / rev * 100 if rev else None
+            if margin is not None and (margin > 90 or margin < -300):
                 _check(r, "WARN", f"{t}: profit margin {margin:.0f}% is unusual")
         if eq is not None and assets is not None:
             checks += 1
             if eq > assets:
                 _check(r, "FAIL", f"{t}: equity exceeds total assets")
-        if eps and eps > 0 and f["close"]:
+                fails += 1
+        if eps is not None and eps > 0 and f["close"]:
             checks += 1
             pe_ratio = f["close"] / eps
             if pe_ratio < 0.8 or pe_ratio > 200:
                 _check(r, "WARN", f"{t}: implied P/E {pe_ratio:,.1f} is extreme")
-        if ni is not None and ni < 0 and (f["eps"] or 0) > 0:
+        if ni is not None and ni < 0 and (eps or 0) > 0:
             _check(r, "FAIL", f"{t}: negative net income but positive EPS")
+            fails += 1
     if stale:
         _check(r, "WARN", f"stale fundamentals (>18 months): {', '.join(stale)}")
-    if not fails:
+    if fails == 0:
         _check(r, "PASS", f"fundamentals: {len(rows)} tickers, {checks} consistency checks passed")
+    else:
+        _check(r, "FAIL", f"fundamentals: {len(rows)} tickers, {fails} failed checks")
 
 
 def verify_dividends(conn, r):
@@ -102,7 +123,7 @@ def verify_dividends(conn, r):
 def verify_funds(conn, r):
     for n in conn.execute("SELECT * FROM latest_fund_nav"):
         t = n["ticker"]
-        if n["nav_per_unit"] and n["nav_per_unit"] <= 0:
+        if n["nav_per_unit"] is not None and n["nav_per_unit"] <= 0:
             _check(r, "FAIL", f"{t}: non-positive NAV")
         pd = n["premium_discount_pct"]
         if pd is not None and abs(pd) > 30:
@@ -114,7 +135,7 @@ def verify_funds(conn, r):
                 _check(r, "WARN", f"{t}: fund table close {n['dse_close']} vs price table "
                                   f"{p['close']} (dates may differ)")
     cnt = conn.execute("SELECT COUNT(*) FROM latest_fund_nav").fetchone()[0]
-    _check(r, "PASS" if cnt else "WARN", f"funds: {cnt} ETFs with NAV snapshot")
+    _check(r, "PASS" if cnt else "WARN", f"funds: {cnt} funds with NAV snapshot")
 
 
 def verify(conn, prices=True, fundamentals=True, dividends=True, funds=True):
@@ -131,14 +152,15 @@ def verify(conn, prices=True, fundamentals=True, dividends=True, funds=True):
 
 
 def main():
-    conn = db.connect()
+    conn = db.connect(readonly=True)
     results = verify(conn)
     fails = sum(1 for lvl, _ in results if lvl == "FAIL")
     warns = sum(1 for lvl, _ in results if lvl == "WARN")
+    passes = sum(1 for lvl, _ in results if lvl == "PASS")
     for lvl, msg in results:
         print(f"[{lvl:<4}] {msg}")
     print(f"\n{'✓' if fails == 0 else '✗'} {len(results)} checks: "
-          f"{fails} failed, {warns} warnings")
+          f"{passes} passed, {fails} failed, {warns} warnings")
     return 1 if fails else 0
 
 

@@ -1,0 +1,13 @@
+{
+  "database_sha256": "7c0f66a8acf069d4543362ebcd84f249aaca4c1a86a01bd8b3057396fd069f21",
+  "dividends_count": 7,
+  "fund_nav_count": 8,
+  "fundamentals_count": 29,
+  "funds_count": 9,
+  "generated_at": "2026-12-28T19:41:50.186169+00:00",
+  "latest_price_date": "2026-12-28",
+  "price_row_count": 6424,
+  "price_ticker_count": 32,
+  "schema_version": 1,
+  "sqlite_integrity": "ok"
+}

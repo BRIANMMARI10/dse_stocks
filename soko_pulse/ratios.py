@@ -1,4 +1,5 @@
 import datetime
+import statistics
 
 
 def latest_metrics(conn, ticker):
@@ -10,7 +11,8 @@ def latest_metrics(conn, ticker):
     ).fetchone()
     div = conn.execute(
         """SELECT SUM(dps) AS ttm FROM dividends
-           WHERE ticker = ? AND ex_date >= date('now', '-1 year')""",
+           WHERE ticker = ? AND ex_date >= date('now','-1 year')
+             AND ex_date <= date('now')""",
         (ticker,),
     ).fetchone()
     if not price:
@@ -40,14 +42,16 @@ def latest_metrics(conn, ticker):
         {
             "period_end": fund["period_end"],
             "currency": fund["currency"],
-            "pe": p / eps if eps and eps > 0 else None,
-            "pb": p / bvps if bvps and bvps > 0 else None,
-            "earnings_yield": eps / p * 100 if eps and p else None,
-            "profit_margin_pct": ni / rev * 100 if ni and rev else None,
+            "pe": p / eps if eps is not None and eps > 0 else None,
+            "pb": p / bvps if bvps is not None and bvps > 0 else None,
+            "earnings_yield": eps / p * 100 if eps is not None and p else None,
+            "profit_margin_pct": ni / rev * 100 if ni is not None and rev else None,
             "debt_to_capital_pct": (
-                debt / (debt + eq) * 100 if debt is not None and eq else None
+                debt / (debt + eq) * 100
+                if debt is not None and eq is not None and (debt + eq) != 0
+                else None
             ),
-            "roe_pct": ni / eq * 100 if ni and eq and eq > 0 else None,
+            "roe_pct": ni / eq * 100 if ni is not None and eq is not None and eq > 0 else None,
             "eps": eps,
             "bvps": bvps,
         }
@@ -90,8 +94,73 @@ def format_metrics(m):
 
 
 def history(conn, ticker, days=90):
+    days = max(1, min(int(days), 5000))
     return conn.execute(
         """SELECT date, close, volume FROM prices
            WHERE ticker = ? ORDER BY date DESC LIMIT ?""",
         (ticker, days),
     ).fetchall()
+
+
+def technical(conn, ticker, window=20):
+    window = max(2, min(int(window), 252))
+    rows = conn.execute(
+        """SELECT date, close, volume, traded_value FROM prices
+           WHERE ticker = ? AND close IS NOT NULL
+           ORDER BY date DESC LIMIT ?""",
+        (ticker, window + 1),
+    ).fetchall()
+    if len(rows) < 2:
+        return f"{ticker}: insufficient price history for technical analysis"
+    rows = list(reversed(rows))
+    closes = [float(r["close"]) for r in rows]
+    dates = [r["date"] for r in rows]
+    returns = [
+        (closes[i] / closes[i - 1] - 1) * 100
+        for i in range(1, len(closes))
+        if closes[i - 1]
+    ]
+    latest = closes[-1]
+    first = closes[0]
+    span_return = (latest / first - 1) * 100 if first else None
+    sma = sum(closes[-window:]) / min(len(closes), window)
+    volatility = (
+        statistics.stdev(returns) * (252 ** 0.5)
+        if len(returns) >= 2
+        else None
+    )
+    peak = closes[0]
+    drawdown = 0.0
+    for close in closes:
+        peak = max(peak, close)
+        if peak:
+            drawdown = min(drawdown, (close / peak - 1) * 100)
+    turnovers = [
+        float(r["traded_value"])
+        for r in rows
+        if r["traded_value"] is not None
+    ]
+    volumes = [float(r["volume"]) for r in rows if r["volume"] is not None]
+    avg_turnover = sum(turnovers[-window:]) / len(turnovers[-window:]) if turnovers else None
+    avg_volume = sum(volumes[-window:]) / len(volumes[-window:]) if volumes else None
+
+    def fmt(value, suffix=""):
+        return f"{value:,.2f}{suffix}" if value is not None else "—"
+
+    trend = (
+        "above"
+        if latest > sma
+        else "below" if latest < sma else "at"
+    )
+    return (
+        f"{ticker} technical summary (price-only, unadjusted)\n"
+        f"  Sessions analysed: {len(rows)} ({dates[0]} to {dates[-1]})\n"
+        f"  Latest close:       {latest:,.0f} on {dates[-1]}\n"
+        f"  {window}-session SMA: {sma:,.0f} (latest {trend} average)\n"
+        f"  Span return:        {fmt(span_return, '%')}\n"
+        f"  Annualised volatility: {fmt(volatility, '%')}\n"
+        f"  Max drawdown:       {fmt(drawdown, '%')}\n"
+        f"  Avg volume/session: {fmt(avg_volume)}\n"
+        f"  Avg turnover/session: TZS {fmt(avg_turnover)}\n"
+        f"  Data basis: unadjusted closing prices; corporate actions are not modelled"
+    )

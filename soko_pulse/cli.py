@@ -2,7 +2,7 @@ import argparse
 import datetime
 import sys
 
-from . import ae_sync, calc, company_sync, crdb_scrape, dashboard, db, dse_fetch, funds_fetch, itrust_fetch, nmb_scrape, ratios, verify
+from . import ae_sync, backfill, calc, company_sync, crdb_scrape, dashboard, db, dse_fetch, funds_fetch, itrust_fetch, nmb_scrape, ratios, verify
 import json
 
 AE_TICKERS = ["TCC", "SWIS", "DCB", "MKCB", "MCB", "MBP", "AFRIPRISE", "PAL",
@@ -51,6 +51,10 @@ def cmd_init(args):
 def cmd_import_live(args):
     conn = db.connect()
     rows = itrust_fetch.fetch_summary()
+    if len(rows) < 20:
+        raise RuntimeError(
+            f"iTrust returned only {len(rows)} tickers; refusing partial price import"
+        )
     trade_date = rows[0]["date"]
     existing = conn.execute(
         "SELECT COUNT(*) AS n FROM prices WHERE date = ?", (trade_date,)
@@ -62,29 +66,46 @@ def cmd_import_live(args):
     print(f"{action} {len(rows)} stocks for trading day {trade_date}")
 
 
+def cmd_backfill_prices(args):
+    conn = db.connect()
+    since = args.since.isoformat() if args.since else None
+    lines = backfill.backfill_prices(
+        conn,
+        db,
+        since=since,
+        limit=args.limit,
+        force=args.force,
+        sleep_seconds=args.delay,
+    )
+    for line in lines:
+        print(line, flush=True)
+
+
 def cmd_import_report(args):
     conn = db.connect()
+    date_obj = datetime.date.fromisoformat(args.date)
     if args.file:
         if args.file.lower().endswith((".xlsx", ".xls")):
             rows = dse_fetch.parse_xlsx_report(args.file)
         else:
             rows = dse_fetch.parse_csv_report(args.file)
     else:
-        rows = dse_fetch.download_report(
-            date=datetime.date.today(), save_dir="reports"
-        )
-        if isinstance(rows, str):
-            rows = dse_fetch.parse_csv_report(rows)
+        rows = dse_fetch.download_report(date=date_obj, save_dir="reports")
+    if isinstance(rows, str):
+        rows = dse_fetch.parse_csv_report(rows)
+    if len(rows) < 10:
+        raise RuntimeError(f"report contained only {len(rows)} rows; refusing partial import")
     count = 0
+
     for rec in rows:
-        rec["date"] = args.date
+        rec["date"] = date_obj.isoformat()
         rec.setdefault("open", None)
         db.upsert_price(conn, rec)
         count += 1
     conn.commit()
     tickers = ", ".join(r["ticker"] for r in rows[:8])
     more = f" ... (+{count - 8} more)" if count > 8 else ""
-    print(f"Imported {count} rows for {args.date}: {tickers}{more}")
+    print(f"Imported {count} rows for {date_obj.isoformat()}: {tickers}{more}")
 
 
 def cmd_price(args):
@@ -273,6 +294,16 @@ def main(argv=None):
 
     p = sub.add_parser("import-live", help="pull today's real DSE prices from iTrust's backend (works worldwide)")
     p.set_defaults(func=cmd_import_live)
+
+    p = sub.add_parser(
+        "backfill-prices",
+        help="backfill historical prices from iTrust archived daily reports",
+    )
+    p.add_argument("--since", type=datetime.date.fromisoformat, help="earliest date YYYY-MM-DD")
+    p.add_argument("--limit", type=int, help="only process the N most recent archived reports")
+    p.add_argument("--force", action="store_true", help="refresh dates already present")
+    p.add_argument("--delay", type=float, default=0.05, help="seconds to pause between reports")
+    p.set_defaults(func=cmd_backfill_prices)
 
     p = sub.add_parser("import-report", help="import a DSE daily market report (CSV/XLSX)")
     p.add_argument("--file", help="path to downloaded report file (omit to auto-download today's)")

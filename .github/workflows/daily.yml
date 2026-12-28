@@ -1,8 +1,13 @@
 name: daily-update
 on:
   schedule:
-    - cron: "30 13 * * 1-5"   # 13:30 UTC = 16:30 EAT, after DSE close
+    - cron: "30 13 * * 1-5"
+    - cron: "30 15 * * 1-5"
   workflow_dispatch: {}
+concurrency:
+  group: daily-update
+  cancel-in-progress: false
+timeout-minutes: 30
 permissions:
   contents: write
   pages: write
@@ -15,23 +20,30 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install pypdf pymupdf
-      - run: |
-          python3 -m soko_pulse import-live
-          python3 -m soko_pulse sync-all
-          python3 -m soko_pulse etf-sync
-          python3 -m soko_pulse verify
-          SKIP_BROWSER=1 python3 -m soko_pulse dashboard
+      - run: pip install -r requirements.txt
+      - run: python3 -m soko_pulse import-live
+      - run: python3 -m soko_pulse sync-all
+      - run: python3 -m soko_pulse etf-sync
+      - run: python3 -m soko_pulse verify
+      - run: SKIP_BROWSER=1 python3 -m soko_pulse dashboard
+      - run: python3 deploy/make_manifest.py data/dse.db data/manifest.json
       - name: commit accumulated data
         run: |
           git config user.name "sokopulse-bot"
           git config user.email "actions@github.com"
-          git add data/dse.db
-          git diff --cached --quiet || git commit -m "daily data $(date -u +%F)"
-          git push
+          git add data/dse.db data/manifest.json
+          if git diff --cached --quiet; then
+            echo "No database changes to commit"
+          else
+            git commit -m "daily data $(date -u +%F)"
+            git pull --rebase
+            git push
+          fi
       - name: prepare site
         run: mkdir -p site && cp dashboard.html site/index.html
       - uses: actions/upload-pages-artifact@v3

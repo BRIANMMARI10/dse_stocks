@@ -1,0 +1,12 @@
+[Unit]
+Description=Sync SokoPulse database from validated GitHub publication
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=brnmmari
+Group=brnmmari
+ExecStart=/usr/bin/python3 /home/brnmmari/soko-pulse/deploy/sync_data.py
+NoNewPrivileges=true
+PrivateTmp=true

@@ -33,7 +33,10 @@ def fetch(url, timeout=120):
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.read()
     except urllib.error.URLError as exc:
-        if not isinstance(getattr(exc, "reason", None), ssl.SSLCertVerificationError):
+        if (
+            not isinstance(getattr(exc, "reason", None), ssl.SSLCertVerificationError)
+            or os.environ.get("SOKOPULSE_ALLOW_UNVERIFIED_TLS") != "1"
+        ):
             raise
         ctx = ssl.create_default_context()
         ctx.check_hostname = False

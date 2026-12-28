@@ -1,0 +1,22 @@
+[Unit]
+Description=SokoPulse MCP connector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=brnmmari
+Group=brnmmari
+WorkingDirectory=/home/brnmmari/soko-pulse
+Environment=PYTHONUNBUFFERED=1
+Environment=SKIP_BROWSER=1
+Environment=SOKOPULSE_ALLOWED_HOSTS=34.60.2.31.sslip.io,localhost:*,127.0.0.1:*
+ExecStart=/home/brnmmari/soko-pulse/.venv/bin/python -m soko_pulse.mcp_server --http --host 127.0.0.1 --port 8807
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

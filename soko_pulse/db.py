@@ -89,14 +89,20 @@ JOIN (SELECT ticker, MAX(date) AS d FROM fund_nav GROUP BY ticker) m
 """
 
 
-def connect(path=DEFAULT_DB):
-    conn = sqlite3.connect(path)
+def connect(path=DEFAULT_DB, readonly=False):
+    if readonly:
+        uri = f"file:{os.path.abspath(path)}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+    else:
+        conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
-    conn.executescript(SCHEMA)
-    try:
-        conn.execute("ALTER TABLE fund_nav ADD COLUMN ret_1y_pct REAL")
-    except sqlite3.OperationalError:
-        pass
+    conn.execute("PRAGMA busy_timeout = 5000")
+    if not readonly:
+        conn.executescript(SCHEMA)
+        try:
+            conn.execute("ALTER TABLE fund_nav ADD COLUMN ret_1y_pct REAL")
+        except sqlite3.OperationalError:
+            pass
     return conn
 
 
@@ -114,10 +120,16 @@ def upsert_price(conn, row):
            VALUES (:date, :ticker, :open, :high, :low, :close, :volume,
                    :traded_value, :bid, :bid_qty, :ask, :ask_qty)
            ON CONFLICT(date, ticker) DO UPDATE SET
-               open=excluded.open, high=excluded.high, low=excluded.low,
-               close=excluded.close, volume=excluded.volume,
-               traded_value=excluded.traded_value, bid=excluded.bid,
-               bid_qty=excluded.bid_qty, ask=excluded.ask, ask_qty=excluded.ask_qty""",
+               open=COALESCE(excluded.open, prices.open),
+               high=COALESCE(excluded.high, prices.high),
+               low=COALESCE(excluded.low, prices.low),
+               close=COALESCE(excluded.close, prices.close),
+               volume=COALESCE(excluded.volume, prices.volume),
+               traded_value=COALESCE(excluded.traded_value, prices.traded_value),
+               bid=COALESCE(excluded.bid, prices.bid),
+               bid_qty=COALESCE(excluded.bid_qty, prices.bid_qty),
+               ask=COALESCE(excluded.ask, prices.ask),
+               ask_qty=COALESCE(excluded.ask_qty, prices.ask_qty)""",
         params,
     )
 

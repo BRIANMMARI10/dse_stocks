@@ -1,4 +1,5 @@
 import datetime
+import json
 import re
 import urllib.request
 
@@ -80,34 +81,52 @@ META = {
 }
 
 
-def _record_fields(html, fund_name_substring):
-    fields = {}
-    for m in re.finditer(r'"fund_name\\":\\"([^"\\]+)\\"', html):
-        window = html[m.start():m.start() + 9000]
-        pairs = re.findall(r'\\"(\w+)\\":(\\"[^"\\]*\\"|[\d.eE+-]+|null|true|false)', window)
-        if fund_name_substring.lower() in m.group(1).lower():
-            fields.update(pairs)
-            break
-    clean = {}
-    for k, v in fields.items():
-        v = v.strip('"').replace("\\", "")
-        if v in ("null", "true", "false", ""):
-            continue
-        try:
-            clean[k] = float(v) if re.fullmatch(r"-?[\d.]+(e[-+]?\d+)?", v) else v
-        except ValueError:
-            clean[k] = v
-    return clean
+def _initial_state_funds(html):
+    """Return the fund records embedded in NavViewTZ's __INITIAL_STATE__."""
+    m = re.search(r'window\.__INITIAL_STATE__="((?:[^"\\]|\\.)*)"', html, re.S)
+    if not m:
+        return []
+    try:
+        state = json.loads(json.loads('"' + m.group(1) + '"'))
+        # Some versions embed the JSON string a second time.
+        if isinstance(state, str):
+            state = json.loads(state)
+        return state["pinia"]["funds"]["latestFunds"]
+    except (ValueError, TypeError, KeyError):
+        return []
 
 
 def _labeled(html, label):
     text = re.sub(r"<[^>]+>", " ", html)
     m = re.search(label + r"[^0-9]{0,120}?([\d][\d,.]*)([BMK]?)", text, re.I)
     if m:
-        v = float(m.group(2 - 1).replace(",", ""))
+        v = float(m.group(1).replace(",", ""))
         mult = {"B": 1e9, "M": 1e6, "K": 1e3}.get(m.group(2).upper(), 1.0)
         return v * mult
     return None
+
+
+def _percent_labeled(html, label):
+    """Label value as a percent; returns None for 'Not enough history' etc."""
+    text = re.sub(r"<[^>]+>", " ", html)
+    text = re.sub(r"\s+", " ", text)
+    m = re.search(label + r"[^0-9%]{0,120}?(-?[\d][\d,.]*)\s*%", text, re.I)
+    if not m:
+        return None
+    try:
+        return float(m.group(1).replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _state_record(records, name):
+    for rec in records:
+        if str(rec.get("fund_name", "")).strip().lower() == name.strip().lower():
+            return rec
+    for rec in records:
+        if name.strip().lower() in str(rec.get("fund_name", "")).strip().lower():
+            return rec
+    return {}
 
 
 def fetch_fund(ticker, url=None):
@@ -116,35 +135,55 @@ def fetch_fund(ticker, url=None):
         raise RuntimeError(f"No NavViewTZ page for {ticker}")
     html = B.fetch(url).decode("utf-8", errors="replace")
     name = (META.get(ticker) or UNIT_TRUSTS.get(ticker) or {}).get("fund_name", ticker)
-    rec = _record_fields(html, name)
-    profile = html.lower()
-    close = _labeled(html, r"[Cc]losing price \(DSE\)")
-    nav = _labeled(html, r"NAV per unit") or rec.get("nav_per_unit") or rec.get("nav_e")
-    date = rec.get("date") or rec.get("headline_metric_date")
+    rec = _state_record(_initial_state_funds(html), name)
+    close = rec.get("closing_price")
+    if close is None:
+        close = _labeled(html, r"[Cc]losing price \(DSE\)")
+    nav = rec.get("nav_per_unit")
+    if nav is None:
+        nav = _labeled(html, r"NAV per unit")
+    date = rec.get("date")
+    if not date:
+        text = re.sub(r"<[^>]+>", " ", html)
+        m = re.search(r"Data as of\s+(\d{4}-\d{2}-\d{2})", text)
+        date = m.group(1) if m else rec.get("closing_price_date")
     if isinstance(date, str):
         date = date.replace('"', "")
     premium = None
     if close and nav:
         premium = (close - nav) / nav
     units = rec.get("units_outstanding")
-    size = _labeled(html, r"Fund size")
-    text = re.sub(r"<[^>]+>", " ", html)
-    mcur = re.search(r"Fund size[^0-9]{0,40}(USD|TZS)", text, re.I)
-    currency = mcur.group(1).upper() if mcur else None
-    aum = size or rec.get("nav_total") or rec.get("aum")
+    raw_aum = rec.get("nav_total")
+    currency = rec.get("currency")
+    aum = raw_aum
+    if aum is None:
+        aum = _labeled(html, r"Fund size")
+        if aum is not None and currency is None:
+            text = re.sub(r"<[^>]+>", " ", html)
+            mcur = re.search(r"Fund size[^0-9]{0,40}(USD|TZS)", text, re.I)
+            currency = mcur.group(1).upper() if mcur else None
     if aum and currency == "USD":
         try:
-            import json as _json
             with urllib.request.urlopen(
                     "https://open.er-api.com/v6/latest/USD", timeout=30) as r:
-                aum *= float(_json.loads(r.read().decode())["rates"]["TZS"])
+                aum *= float(json.loads(r.read().decode())["rates"]["TZS"])
         except Exception:
             pass
+    if raw_aum and units and nav and abs(nav * units - raw_aum) / raw_aum > 0.25:
+        units = None
     if aum is None and nav and units:
         aum = nav * units
-    if aum and units and nav and abs(nav * units - aum) / aum > 0.25:
-        units = None
-    ret_1y = _labeled(html, r"12-month NAV return")
+    ret_1y = rec.get("ret_1y")
+    if ret_1y is not None:
+        ret_1y = float(ret_1y) * 100
+    else:
+        ret_1y = _percent_labeled(html, r"12-month NAV return")
+    ret_ytd = rec.get("ret_ytd")
+    if ret_ytd is not None:
+        ret_ytd = float(ret_ytd) * 100
+    inception = rec.get("inception_date")
+    if inception is not None:
+        inception = str(inception).replace('"', "") or None
     return {
         "date": date,
         "nav_per_unit": nav,
@@ -152,17 +191,16 @@ def fetch_fund(ticker, url=None):
         "premium_discount_pct": premium * 100 if premium is not None else None,
         "aum": aum,
         "units_outstanding": units,
-        "ret_ytd": rec.get("ret_ytd"),
-        "ret_1y": ret_1y if ret_1y is not None else rec.get("ret_1y") or rec.get("ret_1y_ear"),
-        "fund_size": size,
-        "fund_currency": "USD" if "USD" in html[max(0, html.lower().find("fund size")-0):][:400] else None,
-        "inception_date": str(rec.get("inception_date", "")).replace('"', "") or None,
+        "ret_ytd": ret_ytd,
+        "ret_1y": ret_1y,
+        "fund_size": aum,
+        "fund_currency": currency,
+        "inception_date": inception,
     }
 
 
 def sync(conn, db_module):
     out = []
-    today = datetime.date.today().isoformat()
     for ticker, meta in list(META.items()) + list(UNIT_TRUSTS.items()):
         ftype = meta.get("fund_type", "ETF")
         conn.execute(
@@ -178,15 +216,22 @@ def sync(conn, db_module):
         )
         if ticker not in FUND_PAGES and "page" not in meta:
             continue
-        if ticker not in FUND_PAGES:
-            page = meta["page"]
-        else:
-            page = FUND_PAGES[ticker]
-            continue
+        page = meta.get("page") or FUND_PAGES.get(ticker)
         try:
             d = fetch_fund(ticker, page)
         except Exception as e:
             out.append(f"{ticker}: FAIL {e}")
+            continue
+        if not d["date"]:
+            out.append(f"{ticker}: FAIL no NAV date returned; kept previous snapshot")
+            continue
+        try:
+            datetime.date.fromisoformat(str(d["date"]))
+        except ValueError:
+            out.append(f"{ticker}: FAIL invalid NAV date {d['date']!r}; kept previous snapshot")
+            continue
+        if d["nav_per_unit"] is None or d["nav_per_unit"] <= 0:
+            out.append(f"{ticker}: FAIL invalid NAV {d['nav_per_unit']!r}; kept previous snapshot")
             continue
         if d["inception_date"] and not meta.get("inception_date"):
             conn.execute("UPDATE funds SET inception_date=? WHERE ticker=?",
@@ -201,7 +246,7 @@ def sync(conn, db_module):
                    premium_discount_pct=excluded.premium_discount_pct,
                    aum=excluded.aum, units_outstanding=excluded.units_outstanding,
                    ret_1y_pct=excluded.ret_1y_pct""",
-            (ticker, d["date"] or today, d["nav_per_unit"], d["dse_close"],
+            (ticker, d["date"], d["nav_per_unit"], d["dse_close"],
              d["premium_discount_pct"], d["aum"], d["units_outstanding"], d.get("ret_1y")),
         )
         pd = f"{d['premium_discount_pct']:+.1f}%" if d["premium_discount_pct"] is not None else "—"
@@ -222,10 +267,21 @@ def show(conn, ticker):
     ).fetchall()
     if not f:
         return f"No fund data for {ticker}"
+    latest = n[0] if n else None
+    minimum = (
+        f"{f['min_investment']:,.0f} TZS" if f["min_investment"] else "—"
+    )
+    ret_1y = (
+        f"{latest['ret_1y_pct']:+.2f}%"
+        if latest and latest["ret_1y_pct"] is not None
+        else "—"
+    )
     lines = [
         f"{f['fund_name']} ({ticker}) — managed by {f['manager']}",
         f"  Benchmark:  {f['benchmark'] or '—'}",
         f"  Fee:        {f['mgmt_fee_pct']:.2f}% p.a." if f["mgmt_fee_pct"] else "  Fee: —",
+        f"  Minimum:    {minimum}",
+        f"  12m return: {ret_1y}",
         f"  Inception:  {f['inception_date'] or '—'}",
         "",
         "  Date        NAV/unit      DSE close   Prem/Disc   AUM            Units",
