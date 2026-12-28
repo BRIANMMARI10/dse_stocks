@@ -90,7 +90,7 @@ JOIN (SELECT ticker, MAX(date) AS d FROM fund_nav GROUP BY ticker) m
 """
 
 
-def connect(path=None, readonly=False):
+def connect(path: Optional[str] = None, readonly: bool = False) -> "sqlite3.Connection":
     path = path or os.environ.get("SOKOPULSE_DB_PATH") or DEFAULT_DB
     if readonly:
         uri = f"file:{os.path.abspath(path)}?mode=ro"
@@ -114,7 +114,7 @@ PRICE_FIELDS = (
 )
 
 
-def upsert_price(conn, row):
+def upsert_price(conn, row: dict):
     params = {k: row.get(k) for k in PRICE_FIELDS}
     conn.execute(
         """INSERT INTO prices (date, ticker, open, high, low, close, volume,
@@ -136,7 +136,7 @@ def upsert_price(conn, row):
     )
 
 
-def upsert_fundamentals(conn, row):
+def upsert_fundamentals(conn, row: dict):
     conn.execute(
         """INSERT INTO fundamentals (ticker, period_end, period_type, currency,
                                      revenue, net_income, eps, bvps, total_assets,
@@ -155,7 +155,7 @@ def upsert_fundamentals(conn, row):
     )
 
 
-def upsert_dividend(conn, row):
+def upsert_dividend(conn, row: dict):
     conn.execute(
         """INSERT INTO dividends (ticker, ex_date, dps, paid_date)
            VALUES (:ticker, :ex_date, :dps, :paid_date)

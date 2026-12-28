@@ -1,10 +1,11 @@
 import datetime
 import re
+from typing import List, Tuple, Optional
 
 from . import db, itrust_fetch, funds_fetch, ratios
 
 
-def _check(results, level, msg):
+def _check(results: List[Tuple[str, str]], level: str, msg: str) -> None:
     results.append((level, msg))
 
 
@@ -18,6 +19,18 @@ def verify_prices(conn, r):
         _check(r, "WARN", "prices: iTrust feed returned no tickers")
         return
     stored = {row["ticker"]: row for row in conn.execute("SELECT * FROM latest_prices")}
+    stored_dates = {row["date"] for row in stored.values()}
+    # Phase 1 fix: detect duplicate/spurious sessions (e.g. 2026-12-25 Christmas session
+    # where all tickers mirror the prior day).
+    if len(stored_dates) > 1:
+        _check(r, "WARN", f"prices: multiple trade dates in stored data: {sorted(stored_dates)}")
+    # Check for dates that appear more than once across tickers (possible duplicate import).
+    date_counts = {}
+    for row in conn.execute("SELECT date, ticker FROM prices ORDER BY date, ticker"):
+        date_counts[row[0]] = date_counts.get(row[0], 0) + 1
+    dup_dates = {d: c for d, c in date_counts.items() if c > 1}
+    if dup_dates:
+        _check(r, "WARN", f"prices: duplicate session(s) detected: {dup_dates}")
     trade_dates = {x["date"] for x in live.values()}
     if len(trade_dates) != 1:
         _check(r, "WARN", f"prices: live feed has inconsistent dates {sorted(trade_dates)}")
@@ -49,7 +62,7 @@ def verify_prices(conn, r):
         )
 
 
-def verify_fundamentals(conn, r):
+def verify_fundamentals(conn: sqlite3.Connection, r: dict) -> List[Tuple[str, str]]:
     rows = conn.execute(
         """SELECT f.*, p.close FROM latest_fundamentals f
            LEFT JOIN latest_prices p ON p.ticker = f.ticker"""
@@ -62,13 +75,25 @@ def verify_fundamentals(conn, r):
         t = f["ticker"]
         ni, eps, shares = f["net_income"], f["eps"], f["shares_outstanding"]
         rev, eq, assets = f["revenue"], f["total_equity"], f["total_assets"]
+    for f in rows:
+        t = f["ticker"]
+        ni, eps, shares = f["net_income"], f["eps"], f["shares_outstanding"]
+        rev, eq, assets = f["revenue"], f["total_equity"], f["total_assets"]
+        age_days = None
         try:
             pe = f["period_end"]
             age_days = (today - datetime.date.fromisoformat(pe)).days
-            if age_days > 550:
-                stale.append(f"{t} ({pe})")
         except (TypeError, ValueError):
             _check(r, "WARN", f"{t}: invalid fundamentals period_end {f['period_end']!r}")
+        if age_days is not None:
+            if age_days > 550:
+                stale.append(f"{t} ({pe})")
+            # Period-age check: FY fundamentals older than 3 years are stale;
+            # TTM (quarterly) older than 18 months are stale.
+            if f["period_type"] == "FY" and age_days > 1095:
+                stale.append(f"{t} FY fundamentals older than 3 years")
+            elif f["period_type"] in ("Q3", "Q1", "Q2") and age_days > 550:
+                stale.append(f"{t} TTM fundamentals older than 18 months")
         if eps is not None and shares is not None and ni is not None:
             checks += 1
             implied = eps * shares
@@ -103,6 +128,8 @@ def verify_fundamentals(conn, r):
 
 def verify_dividends(conn, r):
     bad = 0
+    # Collect dividend ex-dates per ticker for coverage check.
+    dividend_dates_by_ticker = {}
     for d in conn.execute("SELECT * FROM dividends"):
         try:
             ex = datetime.date.fromisoformat(d["ex_date"])
@@ -115,6 +142,12 @@ def verify_dividends(conn, r):
         if d["dps"] <= 0:
             _check(r, "FAIL", f"dividend {d['ticker']}: non-positive dps")
             bad += 1
+        dividend_dates_by_ticker.setdefault(d["ticker"], []).append(ex)
+    # Coverage check: warn if a ticker with price data has no recorded dividends.
+    price_tickers = {row["ticker"] for row in conn.execute("SELECT DISTINCT ticker FROM prices").fetchall()}
+    for t in price_tickers:
+        if t not in dividend_dates_by_ticker:
+            _check(r, "WARN", f"dividends: no recorded dividend for {t} – coverage gap")
     n = conn.execute("SELECT COUNT(*) FROM dividends").fetchone()[0]
     if not bad:
         _check(r, "PASS", f"dividends: {n} records well-formed")

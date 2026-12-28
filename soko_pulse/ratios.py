@@ -1,8 +1,9 @@
 import datetime
 import statistics
+from typing import Optional, Dict, Any
 
 
-def latest_metrics(conn, ticker):
+def latest_metrics(conn: sqlite3.Connection, ticker: str) -> Dict[str, Any]:
     price = conn.execute(
         "SELECT * FROM latest_prices WHERE ticker = ?", (ticker,)
     ).fetchone()

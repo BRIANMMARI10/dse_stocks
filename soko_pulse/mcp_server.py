@@ -43,15 +43,16 @@ def list_stocks() -> str:
     """All tracked DSE tickers with latest price, fundamentals vintage and P/E."""
     conn = _conn()
     rows = conn.execute(
-        """SELECT p.ticker, p.date, p.close, f.period_end, f.eps
+        """SELECT p.ticker, p.date, p.close, f.period_end, f.period_type, f.eps
            FROM latest_prices p LEFT JOIN latest_fundamentals f ON f.ticker=p.ticker
            ORDER BY p.ticker"""
     ).fetchall()
     out = [f"{'Ticker':<10}{'Close':>10}{'P/E':>8}  Price date  Fundamentals as of"]
-    for t, price_date, close, pe_d, eps in rows:
+    for t, price_date, close, pe_d, pt, eps in rows:
         pe = f"{close/eps:,.1f}" if eps and eps > 0 and close else "—"
+        ptype = pt or "—"
         out.append(
-            f"{t:<10}{close or 0:>10,.0f}{pe:>8}  {price_date or '—'}    {pe_d or '—'}"
+            f"{t:<10}{close or 0:>10,.0f}{pe:>8}  {price_date or '—'}    {pe_d or '—'}  [{ptype}]"
         )
     return "\n".join(out)
 
@@ -78,7 +79,7 @@ def screen_value() -> str:
     yield, data vintage — the table used for stock-picking analysis."""
     conn = _conn()
     rows = conn.execute(
-        """SELECT p.ticker, p.date, p.close, f.period_end, f.eps, f.bvps, f.net_income,
+        """SELECT p.ticker, p.date, p.close, f.period_end, f.period_type, f.eps, f.bvps, f.net_income,
                   f.total_equity, f.revenue,
                   (SELECT SUM(dps) FROM dividends d WHERE d.ticker=p.ticker
                    AND d.ex_date >= date('now','-1 year')
@@ -90,7 +91,7 @@ def screen_value() -> str:
         f"{'Ticker':<10}{'Close':>9}{'P/E':>7}{'P/B':>6}{'ROE%':>7}{'Mgn%':>7}"
         f"{'DivY%':>7}  Price date  Vintage   Flags"
     ]
-    for t, price_date, close, pe_d, eps, bvps, ni, eq, rev, dps in rows:
+    for t, price_date, close, pe_d, pt, eps, bvps, ni, eq, rev, dps in rows:
         if close is None:
             continue
         pe = close / eps if eps is not None and eps > 0 else None
@@ -99,6 +100,7 @@ def screen_value() -> str:
         mgn = ni / rev * 100 if rev is not None and ni is not None else None
         dy = dps / close * 100 if dps is not None and close else None
         f = lambda v: f"{v:,.1f}" if v is not None else "—"
+        ptype = pt or "—"
         flags = []
         if eq is not None and eq < 0:
             flags.append("negative equity")
@@ -106,7 +108,7 @@ def screen_value() -> str:
             flags.append("loss-making")
         out.append(
             f"{t:<10}{close:>9,.0f}{f(pe):>7}{f(pb):>6}{f(roe):>7}{f(mgn):>7}"
-            f"{f(dy):>7}  {price_date}  {str(pe_d or '—'):<9} {'; '.join(flags)}"
+            f"{f(dy):>7}  {price_date}  [{ptype}]  {'; '.join(flags)}"
         )
     return "\n".join(out)
 

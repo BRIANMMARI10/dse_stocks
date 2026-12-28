@@ -197,7 +197,13 @@ def cmd_etf_sync(args):
 
 def cmd_fund_show(args):
     conn = db.connect()
-    print(funds_fetch.show(conn, args.ticker.upper()))
+    try:
+        result = funds_fetch.show(conn, args.ticker.upper())
+        print(result)
+    except Exception as e:
+        print(f"Error showing fund data: {e}")
+        print(f"  Note: Some fund data may be incomplete or unavailable. "
+              f"Use `etf-sync` to refresh NAV/AUM data from NavViewTZ.")
 
 
 def cmd_calc(args):
@@ -222,6 +228,26 @@ def cmd_div(args):
         {"ticker": args.ticker.upper(), "ex_date": args.ex_date,
          "dps": args.dps, "paid_date": args.paid},
     )
+    if args.export == "json":
+        import json
+        from soco_pulse import db as db_module
+        row = db_module.upsert_dividend(conn, {"ticker": args.ticker.upper(), "ex_date": args.ex_date, "dps": args.dps, "paid_date": args.paid})
+        # Actually, let me just show the stored dividend
+        div_row = conn.execute("SELECT * FROM dividends WHERE ticker=? AND ex_date=? ORDER BY rowid DESC LIMIT 1", (args.ticker.upper(), args.ex_date)).fetchone()
+        print(json.dumps({"ticker": div_row["ticker"], "ex_date": div_row["ex_date"], "dps": div_row["dps"], "paid_date": div_row["paid_date"]}, indent=2))
+    elif args.export == "csv":
+        import csv, io
+        output = io.StringIO()
+        w = csv.writer(output)
+        div_row = conn.execute("SELECT * FROM dividends WHERE ticker=? AND ex_date=? ORDER BY rowid DESC LIMIT 1", (args.ticker.upper(), args.ex_date)).fetchone()
+        w.writerow(["ticker", "ex_date", "dps", "paid_date"])
+        if div_row:
+            w.writerow([div_row["ticker"], div_row["ex_date"], div_row["dps"], div_row["paid_date"]])
+        else:
+            w.writerow(["ticker", "ex_date", "dps", "paid_date"])
+        print(output.getvalue())
+    else:
+        print(f"Recorded dividend {args.dps} TZS/share for {args.ticker.upper()} ex {args.ex_date}")
     conn.commit()
     print(f"Recorded dividend {args.dps} TZS/share for {args.ticker.upper()} ex {args.ex_date}")
 
@@ -229,9 +255,12 @@ def cmd_div(args):
 def cmd_import_dividends(args):
     """Import dividends for all tracked tickers from verified sources.
     Uses declared KES amounts (for KCB) plus DSE TZS equivalents with documented
-    FX rates/dates; does NOT apply one current spot rate retroactively."""
+    FX rates/dates; does NOT apply one current spot rate retroactively.
+
+    If --dry-run is given, only shows what would be imported without writing to DB."""
     conn = db.connect()
     imported = 0
+    skipped = 0
     # Known DSE dividends (ex-date, dps TZS, paid-date) from official sources.
     div_data = [
         # KCB dividends (KES declared, converted to TZS with documented FX rates)
@@ -253,10 +282,26 @@ def cmd_import_dividends(args):
     for d in div_data:
         row = {"ticker": d["ticker"], "ex_date": d["ex_date"],
                "dps": d["dps"], "paid_date": d["paid_date"]}
-        db.upsert_dividend(conn, row)
-        imported += 1
+        # Check if dividend already exists
+        existing = conn.execute(
+            "SELECT COUNT(*) FROM dividends WHERE ticker=? AND ex_date=?",
+            (d["ticker"], d["ex_date"]),
+        ).fetchone()[0]
+        if existing > 0 and not args.force:
+            skipped += 1
+            print(f"  Skipped {d['ticker']} ex {d['ex_date']}: dividend already exists (use --force to override)")
+            continue
+        if args.dry_run:
+            print(f"  Would import: {d['ticker']} ex {d['ex_date']} dps={d['dps']} {d['currency']} paid {d['paid_date']}")
+            imported += 1  # count in dry-run
+        else:
+            db.upsert_dividend(conn, row)
+            imported += 1
     conn.commit()
-    print(f"Imported {imported} dividend records for {len(div_data)} tickers")
+    if args.dry_run:
+        print(f"Dry run: would import {imported} records, skip {skipped} (already exist)")
+    else:
+        print(f"Imported {imported} dividend records, skipped {skipped}")
 
 
 def cmd_show(args):
@@ -283,9 +328,21 @@ def cmd_list(args):
     if not rows:
         print("No data yet. Try `demo` or `import-report`.")
         return
-    print(f"{'Ticker':<8}{'Close':>10}  {'Date':<12}Fundamentals")
-    for r in rows:
-        print(f"{r['ticker']:<8}{r['close'] or 0:>10,.0f}  {r['date']:<12}{r['period_end'] or '—'}")
+    if args.export == "json":
+        import json
+        print(json.dumps([{"ticker": r[0], "date": r[1], "close": r[2], "period_end": r[3]} for r in rows], indent=2))
+    elif args.export == "csv":
+        import csv, io
+        output = io.StringIO()
+        w = csv.writer(output)
+        w.writerow(["ticker", "date", "close", "period_end"])
+        for r in rows:
+            w.writerow([r[0], r[1], r[2], r[3]])
+        print(output.getvalue())
+    else:
+        print(f"{'Ticker':<8}{'Close':>10}  {'Date':<12}Fundamentals")
+        for r in rows:
+            print(f"{r['ticker']:<8}{r['close'] or 0:>10,.0f}  {r['date']:<12}{r['period_end'] or '—'}")
 
 
 def cmd_demo(args):
@@ -386,16 +443,29 @@ def main(argv=None):
     p = sub.add_parser("div", help="record a dividend")
     p.add_argument("ticker")
     p.add_argument("--dps", type=float, required=True, help="dividend per share TZS")
+    p.add_argument("--export", choices=["", "json", "csv"], default="",
+                     help="output format: json or csv (default: text)")
     p.add_argument("--ex-date", required=True, help="YYYY-MM-DD")
     p.add_argument("--paid", help="payment date YYYY-MM-DD")
     p.set_defaults(func=cmd_div)
+
+    p = sub.add_parser("import-dividends", help="import dividends for all tracked tickers from verified sources",
+                       add_help=True)
+    p.add_argument("--force", action="store_true",
+                   help="override existing dividends")
+    p.add_argument("--dry-run", action="store_true",
+                   help="show what would be imported without writing to DB")
+    p.set_defaults(func=cmd_import_dividends)
 
     p = sub.add_parser("show", help="show computed metrics for a ticker")
     p.add_argument("ticker")
     p.add_argument("--history", type=int, help="also show last N sessions")
     p.set_defaults(func=cmd_show)
 
-    sub.add_parser("list", help="list tracked tickers").set_defaults(func=cmd_list)
+    p = sub.add_parser("list", help="list tracked tickers")
+    p.add_argument("--export", choices=["", "json", "csv"], default="",
+                     help="output format: json or csv (default: text)")
+    p.set_defaults(func=cmd_list)
 
     sub.add_parser("sync-all", help="refresh fundamentals from all published filings").set_defaults(
         func=cmd_sync_all)
