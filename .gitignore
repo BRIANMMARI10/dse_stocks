@@ -6,3 +6,5 @@ __pycache__/
 *.pyc
 formal/.lake/
 formal/lean-toolchain
+.venv/
+.pytest_cache/

@@ -145,3 +145,18 @@ sudo systemctl enable --now sokopulse-sync.timer
 GitHub, verifies the SHA-256, opens the candidate database read-only, checks
 SQLite integrity and required tables, refuses rollbacks to an older price
 date, keeps seven local backups, and atomically replaces the live database.
+
+## Testing
+
+Install the dev dependency and run the suite:
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+python3 -m pytest -q
+```
+
+Tests use temporary SQLite databases, generated PDFs, and a local HTTP server
+for deployment checks; no live market feeds or production database are
+touched. `SOKOPULSE_DB_PATH` and `SOKOPULSE_DASHBOARD_PATH` point CLI and
+dashboard tests at temporary files. The `tests` workflow runs the suite on
+every push/PR, and the daily workflow runs it before importing live data.

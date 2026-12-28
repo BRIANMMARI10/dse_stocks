@@ -221,11 +221,12 @@ document.getElementById('catbtn-funds').classList.toggle('active',c==='funds');}
 def main():
     conn = db.connect()
     html = render(conn)
-    with open(OUT, "w") as f:
+    out = os.environ.get("SOKOPULSE_DASHBOARD_PATH") or OUT
+    with open(out, "w") as f:
         f.write(html)
     if not os.environ.get("SKIP_BROWSER"):
-        webbrowser.open(f"file://{OUT}")
-    print(f"Dashboard written to {OUT}")
+        webbrowser.open(f"file://{out}")
+    print(f"Dashboard written to {out}")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,8 @@
 import sqlite3
 import os
 
-DEFAULT_DB = os.path.join(os.path.dirname(__file__), "..", "data", "dse.db")
+BASE_DB = os.path.join(os.path.dirname(__file__), "..", "data", "dse.db")
+DEFAULT_DB = os.environ.get("SOKOPULSE_DB_PATH") or BASE_DB
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS prices (
@@ -89,7 +90,8 @@ JOIN (SELECT ticker, MAX(date) AS d FROM fund_nav GROUP BY ticker) m
 """
 
 
-def connect(path=DEFAULT_DB, readonly=False):
+def connect(path=None, readonly=False):
+    path = path or os.environ.get("SOKOPULSE_DB_PATH") or DEFAULT_DB
     if readonly:
         uri = f"file:{os.path.abspath(path)}?mode=ro"
         conn = sqlite3.connect(uri, uri=True)
