@@ -145,6 +145,8 @@ def sync(conn, db_module, ticker, slug=None):
         "total_debt": debt if debt else 0.0,
         "shares_outstanding": shares,
         "source": f"africanexponent.com/{slug} FY{fy[:4]} audited figures",
+        "fx_rate": mult,
+        "fx_date": fy,
     }
     db_module.upsert_fundamentals(conn, row)
     row["note"] = note

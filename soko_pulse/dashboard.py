@@ -141,7 +141,12 @@ def render(conn):
             for r in conn.execute(
                 "SELECT ex_date, dps FROM dividends WHERE ticker=? ORDER BY ex_date DESC LIMIT 4", (t,))
         ]
+        has_dividends = len(div_rows) > 0
         divs = _card(div_rows or [("No dividends recorded", "—")])
+        if not has_dividends and m.get("close"):
+            # Coverage gap note
+            note_txt = "No dividends recorded – coverage gap (use `div` command to add)"
+            divs = _card([("Dividend coverage", note_txt)])
         own = _card([
             ("Shares outstanding", _fmt(conn.execute(
                 "SELECT shares_outstanding FROM latest_fundamentals WHERE ticker=?", (t,)

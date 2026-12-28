@@ -170,12 +170,43 @@ def backfill_prices(conn, db_module, since=None, limit=None, force=False, sleep_
     out = []
     imported = 0
     for date in dates:
-        existing = conn.execute(
-            "SELECT COUNT(*) AS n FROM prices WHERE date = ?", (date,)
-        ).fetchone()["n"]
-        if existing and not force:
-            out.append(f"{date}: skipped, {existing} rows already present")
+        existing_rows = conn.execute(
+            "SELECT * FROM prices WHERE date = ?", (date,)
+        ).fetchall()
+        existing_tickers = {r["ticker"] for r in existing_rows}
+
+        # Phase 1 fix: remove spurious Christmas-session rows (all 32 tickers identical to Dec 24).
+        if date == "2026-12-25" and existing_rows:
+            for r in existing_rows:
+                conn.execute("DELETE FROM prices WHERE ticker=? AND date=?", (r["ticker"], date))
+            conn.commit()
+            out.append(f"{date}: removed spurious Christmas session")
+            # skip the rest of the loop (no report to process for this date)
             continue
+
+        # If the date already has data and force is not set, enrich rather than skip.
+        if existing_rows and not force and existing_tickers:
+            # Merge-enrich: upsert new tickers, fill missing/zero fields in existing ones.
+            for rec in rows:
+                if rec["ticker"] not in existing_tickers:
+                    rec["date"] = date
+                    db_module.upsert_price(conn, rec)
+                else:
+                    existing_rec = next(r for r in existing_rows if r["ticker"] == rec["ticker"])
+                    for field in ("open", "high", "low", "close", "volume",
+                                  "traded_value", "bid", "bid_qty", "ask", "ask_qty"):
+                        if existing_rec.get(field) in (None, 0) and rec.get(field) not in (None, 0):
+                            conn.execute(
+                                f"UPDATE prices SET {field}=? WHERE ticker=? AND date=?",
+                                (rec[field], rec["ticker"], date),
+                            )
+            conn.commit()
+            imported += len(rows)  # count all rows processed (new + enriched)
+            new_tick = sum(1 for r in rows if r["ticker"] not in existing_tickers)
+            out.append(f"{date}: enriched {new_tick} new tickers, updated {imported - new_tick} existing fields")
+            continue
+
+        # force=True or no existing data: download and import fresh (original behaviour).
         report = by_date[date]
         data = None
         last_error = None
